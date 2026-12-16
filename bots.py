@@ -17,7 +17,7 @@ from aiogram.types import (
 )
 
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "9028597903:AAEI2YjAG283FVqB1loe8zmuLY0-GF6xWNc")
-ADMINS = {8338127649, 7623342993}
+ADMINS = {int(x.strip()) for x in os.getenv("ADMIN_IDS", "8338127649,7623342993").split(",") if x.strip().isdigit()}
 CARD = "2200701225750055"
 
 DATA_DIR = os.getenv("DATA_DIR", "/data")
@@ -109,15 +109,15 @@ def add_balance(uid: int, amount: int):
     return False
 
 
-def main_menu_kb():
-    return ReplyKeyboardMarkup(
-        keyboard=[
-            [KeyboardButton(text="🛒 Покупка кфг")],
-            [KeyboardButton(text="👤 Профиль"), KeyboardButton(text="💰 Пополнить баланс")],
-            [KeyboardButton(text="📦 Мои заказы"), KeyboardButton(text="🆘 Тех поддержка")],
-        ],
-        resize_keyboard=True
-    )
+def main_menu_kb(user_id: int = None):
+    rows = [
+        [KeyboardButton(text="🛒 Покупка кфг")],
+        [KeyboardButton(text="👤 Профиль"), KeyboardButton(text="💰 Пополнить баланс")],
+        [KeyboardButton(text="📦 Мои заказы"), KeyboardButton(text="🆘 Тех поддержка")],
+    ]
+    if user_id in ADMINS:
+        rows.append([KeyboardButton(text="🛠 Админ панель")])
+    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
 
 
 def admin_menu_kb():
@@ -216,7 +216,7 @@ async def start(message: Message):
     await message.answer(
         f"👋 Добро пожаловать в <b>Negas Coin</b>, {message.from_user.first_name}!\n\n"
         f"Здесь ты можешь купить конфиги и пополнить баланс.",
-        reply_markup=main_menu_kb()
+        reply_markup=main_menu_kb(message.from_user.id)
     )
 
 
@@ -271,7 +271,7 @@ async def topup_receipt(message: Message, state: FSMContext):
         except Exception as e:
             logging.warning(f"Не смог переслать админу {adm}: {e}")
 
-    await message.answer("⏳ Ожидайте одобрения от администратора.", reply_markup=main_menu_kb())
+    await message.answer("⏳ Ожидайте одобрения от администратора.", reply_markup=main_menu_kb(message.from_user.id))
     await state.clear()
 
 
@@ -397,7 +397,7 @@ async def support_send(message: Message, state: FSMContext):
         except Exception as e:
             logging.warning(e)
 
-    await message.answer(f"✅ Обращение #{ticket_id} отправлено.", reply_markup=main_menu_kb())
+    await message.answer(f"✅ Обращение #{ticket_id} отправлено.", reply_markup=main_menu_kb(message.from_user.id))
     await state.clear()
 
 
@@ -408,11 +408,18 @@ async def admin_panel(message: Message):
     await message.answer("🛠 <b>Админ панель</b>", reply_markup=admin_menu_kb())
 
 
+@router.message(F.text == "🛠 Админ панель")
+async def admin_panel_btn(message: Message):
+    if message.from_user.id not in ADMINS:
+        return
+    await message.answer("🛠 <b>Админ панель</b>", reply_markup=admin_menu_kb())
+
+
 @router.message(F.text == "⬅️ Выйти из админ панели")
 async def exit_admin(message: Message):
     if message.from_user.id not in ADMINS:
         return
-    await message.answer("Вышли из админ панели.", reply_markup=main_menu_kb())
+    await message.answer("Вышли из админ панели.", reply_markup=main_menu_kb(message.from_user.id))
 
 
 @router.message(F.text == "📤 Выложить кфг")
@@ -787,7 +794,7 @@ async def reset_balance_do(message: Message, state: FSMContext):
 async def fallback(message: Message):
     if await check_block_msg(message):
         return
-    await message.answer("Используйте кнопки меню 👇", reply_markup=main_menu_kb())
+    await message.answer("Используйте кнопки меню 👇", reply_markup=main_menu_kb(message.from_user.id))
 
 
 async def main():
