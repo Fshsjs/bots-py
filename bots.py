@@ -102,11 +102,19 @@ def find_user_by_username(username: str):
 def add_balance(uid: int, amount: int):
     db = load_db()
     key = str(uid)
-    if key in db["users"]:
-        db["users"][key]["balance"] += amount
-        save_db(db)
-        return True
-    return False
+    if key not in db["users"]:
+        db["users"][key] = {
+            "id": uid,
+            "username": "",
+            "balance": 0,
+            "reg_date": datetime.now().strftime("%d.%m.%Y %H:%M"),
+            "blocked": False,
+            "block_until": None,
+            "block_reason": None,
+        }
+    db["users"][key]["balance"] += amount
+    save_db(db)
+    return True
 
 
 def main_menu_kb(user_id: int = None):
@@ -235,6 +243,7 @@ async def topup(message: Message, state: FSMContext):
 
 @router.message(TopUp.waiting_receipt, F.photo | F.document | F.text)
 async def topup_receipt(message: Message, state: FSMContext):
+    get_user(message.from_user.id, message.from_user.username)
     db = load_db()
     ticket_id = db["next_ticket_id"]
     db["next_ticket_id"] += 1
@@ -563,13 +572,22 @@ async def approve_amount(message: Message, state: FSMContext):
 
     db = load_db()
     uid = str(t["user_id"])
-    if uid in db["users"]:
-        db["users"][uid]["balance"] += amount
-        save_db(db)
-        try:
-            await bot.send_message(int(uid), f"✅ Ваша заявка одобрена! Начислено {amount} Negas Coin.")
-        except:
-            pass
+    if uid not in db["users"]:
+        db["users"][uid] = {
+            "id": int(t["user_id"]),
+            "username": t.get("username", ""),
+            "balance": 0,
+            "reg_date": datetime.now().strftime("%d.%m.%Y %H:%M"),
+            "blocked": False,
+            "block_until": None,
+            "block_reason": None,
+        }
+    db["users"][uid]["balance"] += amount
+    save_db(db)
+    try:
+        await bot.send_message(int(uid), f"✅ Ваша заявка одобрена! Начислено {amount} Negas Coin.")
+    except:
+        pass
     await message.answer(f"✅ Заявка #{ticket_id} одобрена. Начислено {amount} NC.", reply_markup=admin_menu_kb())
     await state.clear()
 
