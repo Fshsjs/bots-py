@@ -37,11 +37,7 @@ dp.include_router(router)
 # ---------- DB ----------
 def load_db():
     if not os.path.exists(DB_FILE):
-        data = {
-            "users": {}, "cfgs": [], "next_cfg_id": 1,
-            "orders": [], "next_order_id": 1,
-            "tickets": [], "next_ticket_id": 1
-        }
+        data = {"users": {}, "cfgs": [], "next_cfg_id": 1, "orders": [], "next_order_id": 1, "tickets": [], "next_ticket_id": 1}
         with open(DB_FILE, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
         return data
@@ -147,21 +143,9 @@ def admin_menu_kb():
     )
 
 
-def admin_requests_kb():
-    return ReplyKeyboardMarkup(
-        keyboard=[
-            [KeyboardButton(text="✅ Одобрить заявку"), KeyboardButton(text="❌ Отклонить заявку")],
-            [KeyboardButton(text="⬅️ Назад в админ панель")],
-        ],
-        resize_keyboard=True
-    )
-
-
 def admin_add_preview_kb():
     return ReplyKeyboardMarkup(
-        keyboard=[
-            [KeyboardButton(text="🚫 Без превью")],
-        ],
+        keyboard=[[KeyboardButton(text="🚫 Без превью")]],
         resize_keyboard=True
     )
 
@@ -173,13 +157,6 @@ def sections_kb(cfgs):
     return InlineKeyboardMarkup(inline_keyboard=kb) if kb else InlineKeyboardMarkup(
         inline_keyboard=[[InlineKeyboardButton(text="Пусто", callback_data="empty")]]
     )
-
-
-def buy_kb(cfg_id: int):
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="💳 Купить", callback_data=f"buy:{cfg_id}")],
-        [InlineKeyboardButton(text="⬅️ Назад", callback_data=f"section:{load_db()['cfgs'][0]['section'] if load_db()['cfgs'] else 'noir'}")]
-    ])
 
 
 def delete_cfg_kb(cfgs):
@@ -373,19 +350,40 @@ async def view_cfg(cb: CallbackQuery):
 
 @router.callback_query(F.data.startswith("buy:"))
 async def buy_cfg(cb: CallbackQuery):
+    logging.info(f"BUY callback from {cb.from_user.id}, data={cb.data}")
+    try:
+        await cb.answer("Обрабатываю...")
+    except Exception as e:
+        logging.error(f"answer error: {e}")
+
     if await check_block_cb(cb):
         return
-    await cb.answer()
-    cfg_id = int(cb.data.split(":")[1])
+
+    try:
+        cfg_id = int(cb.data.split(":")[1])
+    except Exception as e:
+        logging.error(f"bad cfg_id: {e}")
+        await cb.message.answer("❌ Ошибка ID кфг.")
+        return
+
     db = load_db()
     cfg = next((c for c in db["cfgs"] if c["id"] == cfg_id), None)
     if not cfg:
+        logging.error(f"cfg {cfg_id} not found in db")
         await cb.message.answer("❌ Кфг не найден.")
         return
+
+    logging.info(f"cfg found: {cfg['name']}, file={cfg['file']}")
 
     u = get_user(cb.from_user.id, cb.from_user.username)
     if u["balance"] < cfg["price"]:
         await cb.message.answer(f"❌ Недостаточно средств. Нужно: {cfg['price']} NC")
+        return
+
+    file_path = cfg.get("file")
+    if not file_path or not os.path.exists(file_path):
+        logging.error(f"file missing: {file_path}")
+        await cb.message.answer("⚠️ Файл кфг недоступен. Напишите администратору.")
         return
 
     db = load_db()
@@ -404,9 +402,10 @@ async def buy_cfg(cb: CallbackQuery):
     save_db(db)
 
     try:
-        with open(cfg["file"], "rb") as f:
+        with open(file_path, "rb") as f:
             await bot.send_document(cb.from_user.id, f, caption=f"✅ Ваш кфг: {cfg['name']}")
     except Exception as e:
+        logging.error(f"send_document error: {e}")
         await cb.message.answer(f"⚠️ Ошибка отправки файла: {e}")
         return
 
@@ -501,7 +500,7 @@ async def exit_admin(message: Message):
 async def admin_add_cfg(message: Message, state: FSMContext):
     if message.from_user.id not in ADMINS:
         return
-    await message.answer("1️⃣ Отправьте файл .cfg (можно пересланный)", reply_markup=ReplyKeyboardRemove())
+    await message.answer("1️⃣ Отправьте файл .cfg", reply_markup=ReplyKeyboardRemove())
     await state.set_state(AdminAdd.waiting_file)
 
 
@@ -553,7 +552,7 @@ async def add_cfg_price(message: Message, state: FSMContext):
         await message.answer("❌ Введите число.")
         return
     await state.update_data(price=price)
-    await message.answer("5️⃣ Прикрепите превью (фото или видео) или нажмите «Без превью»:", reply_markup=admin_add_preview_kb())
+    await message.answer("5️⃣ Прикрепите фото/видео или нажмите «Без превью»:", reply_markup=admin_add_preview_kb())
     await state.set_state(AdminAdd.waiting_preview)
 
 
