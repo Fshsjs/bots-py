@@ -23,8 +23,6 @@ CARD = "2200701225750055"
 DATA_DIR = os.getenv("DATA_DIR", "/data")
 os.makedirs(DATA_DIR, exist_ok=True)
 DB_FILE = os.path.join(DATA_DIR, "db.json")
-CFG_DIR = os.path.join(DATA_DIR, "cfgs")
-os.makedirs(CFG_DIR, exist_ok=True)
 
 logging.basicConfig(level=logging.INFO)
 router = Router()
@@ -34,7 +32,6 @@ dp = Dispatcher(storage=MemoryStorage())
 dp.include_router(router)
 
 
-# ---------- DB ----------
 def load_db():
     if not os.path.exists(DB_FILE):
         data = {"users": {}, "cfgs": [], "next_cfg_id": 1, "orders": [], "next_order_id": 1, "tickets": [], "next_ticket_id": 1}
@@ -42,7 +39,12 @@ def load_db():
             json.dump(data, f, ensure_ascii=False, indent=2)
         return data
     with open(DB_FILE, "r", encoding="utf-8") as f:
-        return json.load(f)
+        data = json.load(f)
+    clean = [c for c in data.get("cfgs", []) if c.get("file_id")]
+    if len(clean) != len(data.get("cfgs", [])):
+        data["cfgs"] = clean
+        save_db(data)
+    return data
 
 
 def save_db(data):
@@ -55,19 +57,14 @@ def get_user(uid: int, username: str = None):
     key = str(uid)
     if key not in db["users"]:
         db["users"][key] = {
-            "id": uid,
-            "username": username or "",
-            "balance": 0,
+            "id": uid, "username": username or "", "balance": 0,
             "reg_date": datetime.now().strftime("%d.%m.%Y %H:%M"),
-            "blocked": False,
-            "block_until": None,
-            "block_reason": None,
+            "blocked": False, "block_until": None, "block_reason": None,
         }
         save_db(db)
-    else:
-        if username and db["users"][key].get("username") != username:
-            db["users"][key]["username"] = username
-            save_db(db)
+    elif username and db["users"][key].get("username") != username:
+        db["users"][key]["username"] = username
+        save_db(db)
     return db["users"][key]
 
 
@@ -105,20 +102,15 @@ def add_balance(uid: int, amount: int):
     key = str(uid)
     if key not in db["users"]:
         db["users"][key] = {
-            "id": uid,
-            "username": "",
-            "balance": 0,
+            "id": uid, "username": "", "balance": 0,
             "reg_date": datetime.now().strftime("%d.%m.%Y %H:%M"),
-            "blocked": False,
-            "block_until": None,
-            "block_reason": None,
+            "blocked": False, "block_until": None, "block_reason": None,
         }
     db["users"][key]["balance"] += amount
     save_db(db)
     return True
 
 
-# ---------- KB ----------
 def main_menu_kb(user_id: int = None):
     rows = [
         [KeyboardButton(text="🛒 Покупка кфг")],
@@ -144,31 +136,23 @@ def admin_menu_kb():
 
 
 def admin_add_preview_kb():
-    return ReplyKeyboardMarkup(
-        keyboard=[[KeyboardButton(text="🚫 Без превью")]],
-        resize_keyboard=True
-    )
+    return ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="🚫 Без превью")]], resize_keyboard=True)
 
 
 def sections_kb(cfgs):
-    kb = []
-    for c in cfgs:
-        kb.append([InlineKeyboardButton(text=f"{c['name']} — {c['price']} NC", callback_data=f"cfg:{c['id']}")])
+    kb = [[InlineKeyboardButton(text=f"{c['name']} — {c['price']} NC", callback_data=f"cfg:{c['id']}")] for c in cfgs]
     return InlineKeyboardMarkup(inline_keyboard=kb) if kb else InlineKeyboardMarkup(
         inline_keyboard=[[InlineKeyboardButton(text="Пусто", callback_data="empty")]]
     )
 
 
 def delete_cfg_kb(cfgs):
-    kb = []
-    for c in cfgs:
-        kb.append([InlineKeyboardButton(text=f"🗑 {c['name']} — {c['price']} NC (ID {c['id']})", callback_data=f"delcfg:{c['id']}")])
+    kb = [[InlineKeyboardButton(text=f"🗑 {c['name']} — {c['price']} NC (ID {c['id']})", callback_data=f"delcfg:{c['id']}")] for c in cfgs]
     return InlineKeyboardMarkup(inline_keyboard=kb) if kb else InlineKeyboardMarkup(
         inline_keyboard=[[InlineKeyboardButton(text="Пусто", callback_data="empty")]]
     )
 
 
-# ---------- States ----------
 class TopUp(StatesGroup):
     waiting_receipt = State()
 
@@ -205,7 +189,6 @@ class AdminApprove(StatesGroup):
     waiting_amount = State()
 
 
-# ---------- Helpers ----------
 async def check_block_msg(message: Message):
     b, until, reason = is_blocked(message.from_user.id)
     if b:
@@ -222,7 +205,6 @@ async def check_block_cb(cb: CallbackQuery):
     return False
 
 
-# ---------- User ----------
 @router.message(CommandStart())
 async def start(message: Message):
     if await check_block_msg(message):
@@ -270,28 +252,22 @@ async def topup_receipt(message: Message, state: FSMContext):
     ticket_id = db["next_ticket_id"]
     db["next_ticket_id"] += 1
     db["tickets"].append({
-        "id": ticket_id,
-        "type": "topup",
-        "user_id": message.from_user.id,
+        "id": ticket_id, "type": "topup", "user_id": message.from_user.id,
         "username": message.from_user.username or "",
-        "text": "Запрос на пополнение баланса",
-        "status": "pending",
+        "text": "Запрос на пополнение баланса", "status": "pending",
         "created": datetime.now().strftime("%d.%m.%Y %H:%M"),
     })
     save_db(db)
-
     for adm in ADMINS:
         try:
             await bot.send_message(adm, f"💰 <b>Новая заявка #{ticket_id}</b>\nОт: @{message.from_user.username or message.from_user.id}")
             await message.forward(adm)
         except Exception as e:
             logging.warning(f"Не смог переслать админу {adm}: {e}")
-
     await message.answer("⏳ Ожидайте одобрения от администратора.", reply_markup=main_menu_kb(message.from_user.id))
     await state.clear()
 
 
-# ---------- Purchase ----------
 @router.message(F.text == "🛒 Покупка кфг")
 async def purchase(message: Message):
     if await check_block_msg(message):
@@ -329,13 +305,11 @@ async def view_cfg(cb: CallbackQuery):
     if not cfg:
         await cb.message.answer("❌ Кфг не найден.")
         return
-
     text = f"📄 <b>{cfg['name']}</b>\n💰 Цена: <b>{cfg['price']} Negas Coin</b>"
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="💳 Купить", callback_data=f"buy:{cfg_id}")],
         [InlineKeyboardButton(text="⬅️ Назад", callback_data=f"section:{cfg['section']}")]
     ])
-
     preview_type = cfg.get("preview_type")
     preview_id = cfg.get("preview_id")
     if preview_type == "photo" and preview_id:
@@ -369,14 +343,14 @@ async def buy_cfg(cb: CallbackQuery):
     db = load_db()
     cfg = next((c for c in db["cfgs"] if c["id"] == cfg_id), None)
     if not cfg:
-        logging.error(f"cfg {cfg_id} not found in db")
         await cb.message.answer("❌ Кфг не найден.")
         return
 
-    file_path = cfg.get("file")
-    if not file_path or not os.path.exists(file_path):
-        logging.error(f"file missing: {file_path}")
-        await cb.message.answer("⚠️ Файл кфг недоступен. Напишите администратору.")
+    file_id = cfg.get("file_id")
+    if not file_id:
+        db["cfgs"] = [c for c in db["cfgs"] if c["id"] != cfg_id]
+        save_db(db)
+        await cb.message.answer("⚠️ Файл кфг недоступен. Запись удалена.")
         return
 
     u = get_user(cb.from_user.id, cb.from_user.username)
@@ -384,28 +358,24 @@ async def buy_cfg(cb: CallbackQuery):
         await cb.message.answer(f"❌ Недостаточно средств. Нужно: {cfg['price']} NC")
         return
 
+    try:
+        await bot.send_document(cb.from_user.id, file_id, caption=f"✅ Ваш кфг: {cfg['name']}")
+    except Exception as e:
+        logging.error(f"send_document error: {e}")
+        await cb.message.answer(f"⚠️ Ошибка отправки файла: {e}")
+        return
+
     db = load_db()
     db["users"][str(cb.from_user.id)]["balance"] -= cfg["price"]
     order_id = db["next_order_id"]
     db["next_order_id"] += 1
     db["orders"].append({
-        "id": order_id,
-        "user_id": cb.from_user.id,
+        "id": order_id, "user_id": cb.from_user.id,
         "username": cb.from_user.username or "",
-        "cfg_name": cfg["name"],
-        "price": cfg["price"],
-        "status": "completed",
-        "created": datetime.now().strftime("%d.%m.%Y %H:%M"),
+        "cfg_name": cfg["name"], "price": cfg["price"],
+        "status": "completed", "created": datetime.now().strftime("%d.%m.%Y %H:%M"),
     })
     save_db(db)
-
-    try:
-        with open(file_path, "rb") as f:
-            await bot.send_document(cb.from_user.id, f, caption=f"✅ Ваш кфг: {cfg['name']}")
-    except Exception as e:
-        logging.error(f"send_document error: {e}")
-        await cb.message.answer(f"⚠️ Ошибка отправки файла: {e}")
-        return
 
     await cb.message.answer(f"✅ Покупка совершена!\n📦 Заказ №{order_id}\n📄 {cfg['name']}\n💰 Списано: {cfg['price']} NC")
 
@@ -415,7 +385,6 @@ async def empty_cb(cb: CallbackQuery):
     await cb.answer("Пусто")
 
 
-# ---------- Orders ----------
 @router.message(F.text == "📦 Мои заказы")
 async def orders(message: Message):
     if await check_block_msg(message):
@@ -432,7 +401,6 @@ async def orders(message: Message):
     await message.answer(text)
 
 
-# ---------- Support ----------
 @router.message(F.text == "🆘 Тех поддержка")
 async def support(message: Message, state: FSMContext):
     if await check_block_msg(message):
@@ -447,16 +415,12 @@ async def support_send(message: Message, state: FSMContext):
     ticket_id = db["next_ticket_id"]
     db["next_ticket_id"] += 1
     db["tickets"].append({
-        "id": ticket_id,
-        "type": "support",
-        "user_id": message.from_user.id,
+        "id": ticket_id, "type": "support", "user_id": message.from_user.id,
         "username": message.from_user.username or "",
-        "text": message.text or "[медиа]",
-        "status": "pending",
+        "text": message.text or "[медиа]", "status": "pending",
         "created": datetime.now().strftime("%d.%m.%Y %H:%M"),
     })
     save_db(db)
-
     for adm in ADMINS:
         try:
             await bot.send_message(adm, f"🆘 <b>Обращение #{ticket_id}</b>\nОт: @{message.from_user.username or message.from_user.id}")
@@ -466,12 +430,10 @@ async def support_send(message: Message, state: FSMContext):
                 await bot.send_message(adm, message.text)
         except Exception as e:
             logging.warning(e)
-
     await message.answer(f"✅ Обращение #{ticket_id} отправлено.", reply_markup=main_menu_kb(message.from_user.id))
     await state.clear()
 
 
-# ---------- Admin ----------
 @router.message(Command("admin"))
 async def admin_panel(message: Message):
     if message.from_user.id not in ADMINS:
@@ -493,7 +455,6 @@ async def exit_admin(message: Message):
     await message.answer("Вышли из админ панели.", reply_markup=main_menu_kb(message.from_user.id))
 
 
-# ---------- Add CFG (любой файл) ----------
 @router.message(F.text == "📤 Выложить кфг")
 async def admin_add_cfg(message: Message, state: FSMContext):
     if message.from_user.id not in ADMINS:
@@ -507,10 +468,7 @@ async def add_cfg_file(message: Message, state: FSMContext):
     if message.from_user.id not in ADMINS:
         return
     doc = message.document
-    safe_name = doc.file_name.replace("/", "_").replace("\\", "_")
-    file_path = os.path.join(CFG_DIR, f"{doc.file_id}_{safe_name}")
-    await bot.download(doc, destination=file_path)
-    await state.update_data(file=file_path)
+    await state.update_data(file_id=doc.file_id, file_name=doc.file_name)
     await message.answer("2️⃣ Введите название кфг:")
     await state.set_state(AdminAdd.waiting_name)
 
@@ -582,12 +540,9 @@ async def save_new_cfg(message: Message, state: FSMContext):
     cfg_id = db["next_cfg_id"]
     db["next_cfg_id"] += 1
     db["cfgs"].append({
-        "id": cfg_id,
-        "name": data["name"],
-        "file": data["file"],
-        "section": data["section"],
-        "price": data["price"],
-        "preview_type": data.get("preview_type"),
+        "id": cfg_id, "name": data["name"], "file_id": data["file_id"],
+        "file_name": data.get("file_name", "file"), "section": data["section"],
+        "price": data["price"], "preview_type": data.get("preview_type"),
         "preview_id": data.get("preview_id"),
     })
     save_db(db)
@@ -595,7 +550,6 @@ async def save_new_cfg(message: Message, state: FSMContext):
     await state.clear()
 
 
-# ---------- Delete CFG ----------
 @router.message(F.text == "🗑 Удалить кфг")
 async def admin_delete_cfg(message: Message):
     if message.from_user.id not in ADMINS:
@@ -624,7 +578,6 @@ async def delete_cfg_do(cb: CallbackQuery):
     await cb.message.answer("🛠 <b>Админ панель</b>", reply_markup=admin_menu_kb())
 
 
-# ---------- Stats ----------
 @router.message(F.text == "📊 Статистика")
 async def stats(message: Message):
     if message.from_user.id not in ADMINS:
@@ -643,7 +596,6 @@ async def stats(message: Message):
     await message.answer(text)
 
 
-# ---------- Tickets ----------
 @router.message(F.text == "🆘 Обращения")
 async def tickets(message: Message):
     if message.from_user.id not in ADMINS:
@@ -659,7 +611,6 @@ async def tickets(message: Message):
     await message.answer(text)
 
 
-# ---------- Topup Requests ----------
 @router.message(F.text == "💰 Заявки на пополнение")
 async def topup_requests(message: Message):
     if message.from_user.id not in ADMINS:
@@ -710,18 +661,13 @@ async def approve_amount(message: Message, state: FSMContext):
         return
     t["status"] = "approved"
     save_db(db)
-
     db = load_db()
     uid = str(t["user_id"])
     if uid not in db["users"]:
         db["users"][uid] = {
-            "id": int(t["user_id"]),
-            "username": t.get("username", ""),
-            "balance": 0,
+            "id": int(t["user_id"]), "username": t.get("username", ""), "balance": 0,
             "reg_date": datetime.now().strftime("%d.%m.%Y %H:%M"),
-            "blocked": False,
-            "block_until": None,
-            "block_reason": None,
+            "blocked": False, "block_until": None, "block_reason": None,
         }
     db["users"][uid]["balance"] += amount
     save_db(db)
@@ -753,7 +699,6 @@ async def reject_cb(cb: CallbackQuery):
     await cb.message.edit_text(cb.message.text + "\n\n❌ Отклонено")
 
 
-# ---------- Give coins ----------
 @router.message(F.text == "💸 Выдать Negas Coin")
 async def give_coins(message: Message, state: FSMContext):
     if message.from_user.id not in ADMINS:
@@ -795,7 +740,6 @@ async def give_coins_amount(message: Message, state: FSMContext):
     await state.clear()
 
 
-# ---------- Block ----------
 @router.message(F.text == "🚫 Блокировка/Разблокировка")
 async def block_menu(message: Message, state: FSMContext):
     if message.from_user.id not in ADMINS:
@@ -880,7 +824,6 @@ async def block_days(message: Message, state: FSMContext):
     await state.clear()
 
 
-# ---------- Reset balance ----------
 @router.message(F.text == "🧹 Обнулить баланс")
 async def reset_balance(message: Message, state: FSMContext):
     if message.from_user.id not in ADMINS:
@@ -905,7 +848,6 @@ async def reset_balance_do(message: Message, state: FSMContext):
     await state.clear()
 
 
-# ---------- Fallback ----------
 @router.message()
 async def fallback(message: Message):
     if await check_block_msg(message):
