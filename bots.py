@@ -284,6 +284,7 @@ async def purchase(message: Message):
 async def show_section(cb: CallbackQuery):
     if await check_block_cb(cb):
         return
+    await cb.answer()
     section = cb.data.split(":")[1]
     db = load_db()
     cfgs = [c for c in db["cfgs"] if c["section"] == section]
@@ -298,16 +299,17 @@ async def show_section(cb: CallbackQuery):
 async def buy_cfg(cb: CallbackQuery):
     if await check_block_cb(cb):
         return
+    await cb.answer()
     cfg_id = int(cb.data.split(":")[1])
     db = load_db()
     cfg = next((c for c in db["cfgs"] if c["id"] == cfg_id), None)
     if not cfg:
-        await cb.answer("Кфг не найден", show_alert=True)
+        await cb.message.answer("❌ Кфг не найден.")
         return
 
     u = get_user(cb.from_user.id, cb.from_user.username)
     if u["balance"] < cfg["price"]:
-        await cb.answer(f"❌ Недостаточно средств. Нужно: {cfg['price']} NC", show_alert=True)
+        await cb.message.answer(f"❌ Недостаточно средств. Нужно: {cfg['price']} NC")
         return
 
     db = load_db()
@@ -333,7 +335,6 @@ async def buy_cfg(cb: CallbackQuery):
         return
 
     await cb.message.answer(f"✅ Покупка совершена!\n📦 Заказ №{order_id}\n📄 {cfg['name']}\n💰 Списано: {cfg['price']} NC")
-    await cb.answer("Успешно")
 
 
 @router.callback_query(F.data == "empty")
@@ -456,6 +457,7 @@ async def add_cfg_name(message: Message, state: FSMContext):
 async def add_cfg_section(cb: CallbackQuery, state: FSMContext):
     if cb.from_user.id not in ADMINS:
         return
+    await cb.answer()
     await state.update_data(section=cb.data.split(":")[1])
     await cb.message.edit_text("4️⃣ Введите цену в Negas Coin:")
     await state.set_state(AdminAdd.waiting_price)
@@ -543,11 +545,11 @@ async def topup_requests(message: Message):
 async def approve_start(cb: CallbackQuery, state: FSMContext):
     if cb.from_user.id not in ADMINS:
         return
+    await cb.answer()
     ticket_id = int(cb.data.split(":")[1])
     await state.update_data(ticket_id=ticket_id)
     await cb.message.answer("Введите сумму в Negas Coin:")
     await state.set_state(AdminApprove.waiting_amount)
-    await cb.answer()
 
 
 @router.message(AdminApprove.waiting_amount, F.text)
@@ -596,11 +598,12 @@ async def approve_amount(message: Message, state: FSMContext):
 async def reject_cb(cb: CallbackQuery):
     if cb.from_user.id not in ADMINS:
         return
+    await cb.answer()
     ticket_id = int(cb.data.split(":")[1])
     db = load_db()
     t = next((x for x in db["tickets"] if x["id"] == ticket_id), None)
     if not t:
-        await cb.answer("Заявка не найдена")
+        await cb.message.answer("❌ Заявка не найдена.")
         return
     t["status"] = "rejected"
     save_db(db)
@@ -609,7 +612,6 @@ async def reject_cb(cb: CallbackQuery):
     except:
         pass
     await cb.message.edit_text(cb.message.text + "\n\n❌ Отклонено")
-    await cb.answer("Отклонено")
 
 
 @router.message(F.text == "💸 Выдать Negas Coin")
@@ -669,6 +671,7 @@ async def block_menu(message: Message, state: FSMContext):
 async def block_action(cb: CallbackQuery, state: FSMContext):
     if cb.from_user.id not in ADMINS:
         return
+    await cb.answer()
     await state.update_data(action=cb.data.split(":")[1])
     await cb.message.edit_text("Введите юзернейм (без @):")
     await state.set_state(AdminBlock.waiting_username)
@@ -769,9 +772,13 @@ async def fallback(message: Message):
 
 async def main():
     logging.info("Bot started")
+    try:
+        await bot.delete_webhook(drop_pending_updates=True)
+    except Exception as e:
+        logging.warning(f"delete_webhook: {e}")
     while True:
         try:
-            await dp.start_polling(bot)
+            await dp.start_polling(bot, allowed_updates=["message", "callback_query"])
         except Exception as e:
             logging.error(f"Ошибка polling: {e}")
             await asyncio.sleep(10)
