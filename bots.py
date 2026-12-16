@@ -34,9 +34,14 @@ dp = Dispatcher(storage=MemoryStorage())
 dp.include_router(router)
 
 
+# ---------- DB ----------
 def load_db():
     if not os.path.exists(DB_FILE):
-        data = {"users": {}, "cfgs": [], "next_cfg_id": 1, "orders": [], "next_order_id": 1, "tickets": [], "next_ticket_id": 1}
+        data = {
+            "users": {}, "cfgs": [], "next_cfg_id": 1,
+            "orders": [], "next_order_id": 1,
+            "tickets": [], "next_ticket_id": 1
+        }
         with open(DB_FILE, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
         return data
@@ -117,6 +122,7 @@ def add_balance(uid: int, amount: int):
     return True
 
 
+# ---------- KB ----------
 def main_menu_kb(user_id: int = None):
     rows = [
         [KeyboardButton(text="🛒 Покупка кфг")],
@@ -131,11 +137,30 @@ def main_menu_kb(user_id: int = None):
 def admin_menu_kb():
     return ReplyKeyboardMarkup(
         keyboard=[
-            [KeyboardButton(text="📤 Выложить кфг"), KeyboardButton(text="📊 Статистика")],
-            [KeyboardButton(text="💰 Заявки на пополнение"), KeyboardButton(text="🆘 Обращения")],
-            [KeyboardButton(text="💸 Выдать Negas Coin"), KeyboardButton(text="🧹 Обнулить баланс")],
-            [KeyboardButton(text="🚫 Блокировка/Разблокировка")],
+            [KeyboardButton(text="📤 Выложить кфг"), KeyboardButton(text="🗑 Удалить кфг")],
+            [KeyboardButton(text="📊 Статистика"), KeyboardButton(text="💰 Заявки на пополнение")],
+            [KeyboardButton(text="🆘 Обращения"), KeyboardButton(text="💸 Выдать Negas Coin")],
+            [KeyboardButton(text="🧹 Обнулить баланс"), KeyboardButton(text="🚫 Блокировка/Разблокировка")],
             [KeyboardButton(text="⬅️ Выйти из админ панели")],
+        ],
+        resize_keyboard=True
+    )
+
+
+def admin_requests_kb():
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [KeyboardButton(text="✅ Одобрить заявку"), KeyboardButton(text="❌ Отклонить заявку")],
+            [KeyboardButton(text="⬅️ Назад в админ панель")],
+        ],
+        resize_keyboard=True
+    )
+
+
+def admin_add_preview_kb():
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [KeyboardButton(text="🚫 Без превью")],
         ],
         resize_keyboard=True
     )
@@ -144,12 +169,29 @@ def admin_menu_kb():
 def sections_kb(cfgs):
     kb = []
     for c in cfgs:
-        kb.append([InlineKeyboardButton(text=f"{c['name']} — {c['price']} NC", callback_data=f"buy:{c['id']}")])
+        kb.append([InlineKeyboardButton(text=f"{c['name']} — {c['price']} NC", callback_data=f"cfg:{c['id']}")])
     return InlineKeyboardMarkup(inline_keyboard=kb) if kb else InlineKeyboardMarkup(
         inline_keyboard=[[InlineKeyboardButton(text="Пусто", callback_data="empty")]]
     )
 
 
+def buy_kb(cfg_id: int):
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="💳 Купить", callback_data=f"buy:{cfg_id}")],
+        [InlineKeyboardButton(text="⬅️ Назад", callback_data=f"section:{load_db()['cfgs'][0]['section'] if load_db()['cfgs'] else 'noir'}")]
+    ])
+
+
+def delete_cfg_kb(cfgs):
+    kb = []
+    for c in cfgs:
+        kb.append([InlineKeyboardButton(text=f"🗑 {c['name']} — {c['price']} NC", callback_data=f"delcfg:{c['id']}")])
+    return InlineKeyboardMarkup(inline_keyboard=kb) if kb else InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text="Пусто", callback_data="empty")]]
+    )
+
+
+# ---------- States ----------
 class TopUp(StatesGroup):
     waiting_receipt = State()
 
@@ -163,6 +205,7 @@ class AdminAdd(StatesGroup):
     waiting_name = State()
     waiting_section = State()
     waiting_price = State()
+    waiting_preview = State()
 
 
 class AdminGive(StatesGroup):
@@ -185,6 +228,7 @@ class AdminApprove(StatesGroup):
     waiting_amount = State()
 
 
+# ---------- Helpers ----------
 async def check_block_msg(message: Message):
     b, until, reason = is_blocked(message.from_user.id)
     if b:
@@ -201,6 +245,7 @@ async def check_block_cb(cb: CallbackQuery):
     return False
 
 
+# ---------- User ----------
 @router.message(CommandStart())
 async def start(message: Message):
     if await check_block_msg(message):
@@ -260,7 +305,7 @@ async def topup_receipt(message: Message, state: FSMContext):
 
     for adm in ADMINS:
         try:
-            await bot.send_message(adm, f"💰 <b>Новая заявка #{ticket_id}</b>\nОт: @{message.from_user.username or message.from_user.id} (ID: {message.from_user.id})")
+            await bot.send_message(adm, f"💰 <b>Новая заявка #{ticket_id}</b>\nОт: @{message.from_user.username or message.from_user.id}")
             await message.forward(adm)
         except Exception as e:
             logging.warning(f"Не смог переслать админу {adm}: {e}")
@@ -269,6 +314,7 @@ async def topup_receipt(message: Message, state: FSMContext):
     await state.clear()
 
 
+# ---------- Purchase ----------
 @router.message(F.text == "🛒 Покупка кфг")
 async def purchase(message: Message):
     if await check_block_msg(message):
@@ -293,6 +339,36 @@ async def show_section(cb: CallbackQuery):
         await cb.message.edit_text(f"{title}\n\nПока пусто.")
         return
     await cb.message.edit_text(f"{title}\nВыберите кфг:", reply_markup=sections_kb(cfgs))
+
+
+@router.callback_query(F.data.startswith("cfg:"))
+async def view_cfg(cb: CallbackQuery):
+    if await check_block_cb(cb):
+        return
+    await cb.answer()
+    cfg_id = int(cb.data.split(":")[1])
+    db = load_db()
+    cfg = next((c for c in db["cfgs"] if c["id"] == cfg_id), None)
+    if not cfg:
+        await cb.message.answer("❌ Кфг не найден.")
+        return
+
+    text = f"📄 <b>{cfg['name']}</b>\n💰 Цена: <b>{cfg['price']} Negas Coin</b>"
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="💳 Купить", callback_data=f"buy:{cfg_id}")],
+        [InlineKeyboardButton(text="⬅️ Назад", callback_data=f"section:{cfg['section']}")]
+    ])
+
+    preview_type = cfg.get("preview_type")
+    preview_id = cfg.get("preview_id")
+    if preview_type == "photo" and preview_id:
+        await bot.send_photo(cb.from_user.id, preview_id, caption=text, reply_markup=kb)
+        await cb.message.delete()
+    elif preview_type == "video" and preview_id:
+        await bot.send_video(cb.from_user.id, preview_id, caption=text, reply_markup=kb)
+        await cb.message.delete()
+    else:
+        await cb.message.edit_text(text, reply_markup=kb)
 
 
 @router.callback_query(F.data.startswith("buy:"))
@@ -342,6 +418,7 @@ async def empty_cb(cb: CallbackQuery):
     await cb.answer("Пусто")
 
 
+# ---------- Orders ----------
 @router.message(F.text == "📦 Мои заказы")
 async def orders(message: Message):
     if await check_block_msg(message):
@@ -358,6 +435,7 @@ async def orders(message: Message):
     await message.answer(text)
 
 
+# ---------- Support ----------
 @router.message(F.text == "🆘 Тех поддержка")
 async def support(message: Message, state: FSMContext):
     if await check_block_msg(message):
@@ -396,6 +474,7 @@ async def support_send(message: Message, state: FSMContext):
     await state.clear()
 
 
+# ---------- Admin ----------
 @router.message(Command("admin"))
 async def admin_panel(message: Message):
     if message.from_user.id not in ADMINS:
@@ -417,11 +496,12 @@ async def exit_admin(message: Message):
     await message.answer("Вышли из админ панели.", reply_markup=main_menu_kb(message.from_user.id))
 
 
+# ---------- Add CFG ----------
 @router.message(F.text == "📤 Выложить кфг")
 async def admin_add_cfg(message: Message, state: FSMContext):
     if message.from_user.id not in ADMINS:
         return
-    await message.answer("1️⃣ Отправьте файл .cfg", reply_markup=ReplyKeyboardRemove())
+    await message.answer("1️⃣ Отправьте файл .cfg (можно пересланный)", reply_markup=ReplyKeyboardRemove())
     await state.set_state(AdminAdd.waiting_file)
 
 
@@ -472,6 +552,36 @@ async def add_cfg_price(message: Message, state: FSMContext):
     except:
         await message.answer("❌ Введите число.")
         return
+    await state.update_data(price=price)
+    await message.answer("5️⃣ Прикрепите превью (фото или видео) или нажмите «Без превью»:", reply_markup=admin_add_preview_kb())
+    await state.set_state(AdminAdd.waiting_preview)
+
+
+@router.message(AdminAdd.waiting_preview, F.photo)
+async def add_cfg_preview_photo(message: Message, state: FSMContext):
+    if message.from_user.id not in ADMINS:
+        return
+    await state.update_data(preview_type="photo", preview_id=message.photo[-1].file_id)
+    await save_new_cfg(message, state)
+
+
+@router.message(AdminAdd.waiting_preview, F.video)
+async def add_cfg_preview_video(message: Message, state: FSMContext):
+    if message.from_user.id not in ADMINS:
+        return
+    await state.update_data(preview_type="video", preview_id=message.video.file_id)
+    await save_new_cfg(message, state)
+
+
+@router.message(AdminAdd.waiting_preview, F.text == "🚫 Без превью")
+async def add_cfg_preview_none(message: Message, state: FSMContext):
+    if message.from_user.id not in ADMINS:
+        return
+    await state.update_data(preview_type=None, preview_id=None)
+    await save_new_cfg(message, state)
+
+
+async def save_new_cfg(message: Message, state: FSMContext):
     data = await state.get_data()
     db = load_db()
     cfg_id = db["next_cfg_id"]
@@ -481,13 +591,45 @@ async def add_cfg_price(message: Message, state: FSMContext):
         "name": data["name"],
         "file": data["file"],
         "section": data["section"],
-        "price": price,
+        "price": data["price"],
+        "preview_type": data.get("preview_type"),
+        "preview_id": data.get("preview_id"),
     })
     save_db(db)
-    await message.answer(f"✅ Кфг «{data['name']}» добавлен.", reply_markup=admin_menu_kb())
+    await message.answer(f"✅ Кфг «{data['name']}» добавлен (ID {cfg_id}).", reply_markup=admin_menu_kb())
     await state.clear()
 
 
+# ---------- Delete CFG ----------
+@router.message(F.text == "🗑 Удалить кфг")
+async def admin_delete_cfg(message: Message):
+    if message.from_user.id not in ADMINS:
+        return
+    db = load_db()
+    if not db["cfgs"]:
+        await message.answer("Кфг нет.")
+        return
+    await message.answer("Выберите кфг для удаления:", reply_markup=delete_cfg_kb(db["cfgs"]))
+
+
+@router.callback_query(F.data.startswith("delcfg:"))
+async def delete_cfg_do(cb: CallbackQuery):
+    if cb.from_user.id not in ADMINS:
+        return
+    await cb.answer()
+    cfg_id = int(cb.data.split(":")[1])
+    db = load_db()
+    cfg = next((c for c in db["cfgs"] if c["id"] == cfg_id), None)
+    if not cfg:
+        await cb.message.answer("❌ Кфг не найден.")
+        return
+    db["cfgs"] = [c for c in db["cfgs"] if c["id"] != cfg_id]
+    save_db(db)
+    await cb.message.edit_text(f"✅ Кфг «{cfg['name']}» удалён.")
+    await cb.message.answer("🛠 <b>Админ панель</b>", reply_markup=admin_menu_kb())
+
+
+# ---------- Stats ----------
 @router.message(F.text == "📊 Статистика")
 async def stats(message: Message):
     if message.from_user.id not in ADMINS:
@@ -506,21 +648,23 @@ async def stats(message: Message):
     await message.answer(text)
 
 
+# ---------- Tickets ----------
 @router.message(F.text == "🆘 Обращения")
 async def tickets(message: Message):
     if message.from_user.id not in ADMINS:
         return
     db = load_db()
-    pending = [t for t in db["tickets"] if t["status"] == "pending"]
+    pending = [t for t in db["tickets"] if t["status"] == "pending" and t["type"] == "support"]
     if not pending:
         await message.answer("Нет новых обращений.")
         return
     text = "🆘 <b>Новые обращения</b>\n\n"
     for t in pending[-10:]:
-        text += f"#{t['id']} [{t['type']}] @{t['username'] or t['user_id']}\n{t['text'][:80]}\n{t['created']}\n\n"
+        text += f"#{t['id']} @{t['username'] or t['user_id']}\n{t['text'][:80]}\n{t['created']}\n\n"
     await message.answer(text)
 
 
+# ---------- Topup Requests ----------
 @router.message(F.text == "💰 Заявки на пополнение")
 async def topup_requests(message: Message):
     if message.from_user.id not in ADMINS:
@@ -614,6 +758,7 @@ async def reject_cb(cb: CallbackQuery):
     await cb.message.edit_text(cb.message.text + "\n\n❌ Отклонено")
 
 
+# ---------- Give coins ----------
 @router.message(F.text == "💸 Выдать Negas Coin")
 async def give_coins(message: Message, state: FSMContext):
     if message.from_user.id not in ADMINS:
@@ -655,6 +800,7 @@ async def give_coins_amount(message: Message, state: FSMContext):
     await state.clear()
 
 
+# ---------- Block ----------
 @router.message(F.text == "🚫 Блокировка/Разблокировка")
 async def block_menu(message: Message, state: FSMContext):
     if message.from_user.id not in ADMINS:
@@ -739,6 +885,7 @@ async def block_days(message: Message, state: FSMContext):
     await state.clear()
 
 
+# ---------- Reset balance ----------
 @router.message(F.text == "🧹 Обнулить баланс")
 async def reset_balance(message: Message, state: FSMContext):
     if message.from_user.id not in ADMINS:
@@ -763,6 +910,7 @@ async def reset_balance_do(message: Message, state: FSMContext):
     await state.clear()
 
 
+# ---------- Fallback ----------
 @router.message()
 async def fallback(message: Message):
     if await check_block_msg(message):
