@@ -133,16 +133,6 @@ def admin_menu_kb():
     )
 
 
-def admin_requests_kb():
-    return ReplyKeyboardMarkup(
-        keyboard=[
-            [KeyboardButton(text="✅ Одобрить заявку"), KeyboardButton(text="❌ Отклонить заявку")],
-            [KeyboardButton(text="⬅️ Назад в админ панель")],
-        ],
-        resize_keyboard=True
-    )
-
-
 def sections_kb(cfgs):
     kb = []
     for c in cfgs:
@@ -184,12 +174,7 @@ class AdminReset(StatesGroup):
 
 
 class AdminApprove(StatesGroup):
-    waiting_ticket = State()
     waiting_amount = State()
-
-
-class AdminReject(StatesGroup):
-    waiting_ticket = State()
 
 
 async def check_block_msg(message: Message):
@@ -266,7 +251,7 @@ async def topup_receipt(message: Message, state: FSMContext):
 
     for adm in ADMINS:
         try:
-            await bot.send_message(adm, f"💰 <b>Новая заявка #{ticket_id}</b>\nОт: @{message.from_user.username or message.from_user.id} (ID: {message.from_user.id})\nОткройте админ-панель → «💰 Заявки на пополнение»")
+            await bot.send_message(adm, f"💰 <b>Новая заявка #{ticket_id}</b>\nОт: @{message.from_user.username or message.from_user.id} (ID: {message.from_user.id})")
             await message.forward(adm)
         except Exception as e:
             logging.warning(f"Не смог переслать админу {adm}: {e}")
@@ -532,45 +517,32 @@ async def topup_requests(message: Message):
     db = load_db()
     pending = [t for t in db["tickets"] if t["type"] == "topup" and t["status"] == "pending"]
     if not pending:
-        await message.answer("Нет новых заявок на пополнение.", reply_markup=admin_requests_kb())
+        await message.answer("Нет новых заявок на пополнение.")
         return
-    text = "💰 <b>Заявки на пополнение</b>\n\n"
     for t in pending[-10:]:
-        text += f"#{t['id']} @{t['username'] or t['user_id']} — {t['created']}\n"
-    text += "\nВведите номер заявки для одобрения или отклонения."
-    await message.answer(text, reply_markup=admin_requests_kb())
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="✅ Одобрить", callback_data=f"approve:{t['id']}"),
+             InlineKeyboardButton(text="❌ Отклонить", callback_data=f"reject:{t['id']}")]
+        ])
+        await message.answer(
+            f"💰 Заявка #{t['id']}\nОт: @{t['username'] or t['user_id']} (ID: {t['user_id']})\nДата: {t['created']}",
+            reply_markup=kb
+        )
 
 
-@router.message(F.text == "✅ Одобрить заявку")
-async def approve_request_btn(message: Message, state: FSMContext):
-    if message.from_user.id not in ADMINS:
+@router.callback_query(F.data.startswith("approve:"))
+async def approve_start(cb: CallbackQuery, state: FSMContext):
+    if cb.from_user.id not in ADMINS:
         return
-    await message.answer("Введите номер заявки:")
-    await state.set_state(AdminApprove.waiting_ticket)
-
-
-@router.message(AdminApprove.waiting_ticket, F.text)
-async def approve_request_ticket(message: Message, state: FSMContext):
-    if message.from_user.id not in ADMINS:
-        return
-    try:
-        ticket_id = int(message.text)
-    except:
-        await message.answer("❌ Введите число.")
-        return
-    db = load_db()
-    t = next((x for x in db["tickets"] if x["id"] == ticket_id and x["type"] == "topup" and x["status"] == "pending"), None)
-    if not t:
-        await message.answer("❌ Заявка не найдена.")
-        await state.clear()
-        return
+    ticket_id = int(cb.data.split(":")[1])
     await state.update_data(ticket_id=ticket_id)
-    await message.answer("Введите сумму в Negas Coin:")
+    await cb.message.answer("Введите сумму в Negas Coin:")
     await state.set_state(AdminApprove.waiting_amount)
+    await cb.answer()
 
 
 @router.message(AdminApprove.waiting_amount, F.text)
-async def approve_request_amount(message: Message, state: FSMContext):
+async def approve_amount(message: Message, state: FSMContext):
     if message.from_user.id not in ADMINS:
         return
     try:
@@ -595,35 +567,22 @@ async def approve_request_amount(message: Message, state: FSMContext):
         db["users"][uid]["balance"] += amount
         save_db(db)
         try:
-            await bot.send_message(int(uid), f"✅ Ваша заявка на пополнение одобрена! Начислено {amount} Negas Coin.")
+            await bot.send_message(int(uid), f"✅ Ваша заявка одобрена! Начислено {amount} Negas Coin.")
         except:
             pass
     await message.answer(f"✅ Заявка #{ticket_id} одобрена. Начислено {amount} NC.", reply_markup=admin_menu_kb())
     await state.clear()
 
 
-@router.message(F.text == "❌ Отклонить заявку")
-async def reject_request_btn(message: Message, state: FSMContext):
-    if message.from_user.id not in ADMINS:
+@router.callback_query(F.data.startswith("reject:"))
+async def reject_cb(cb: CallbackQuery):
+    if cb.from_user.id not in ADMINS:
         return
-    await message.answer("Введите номер заявки:")
-    await state.set_state(AdminReject.waiting_ticket)
-
-
-@router.message(AdminReject.waiting_ticket, F.text)
-async def reject_request_ticket(message: Message, state: FSMContext):
-    if message.from_user.id not in ADMINS:
-        return
-    try:
-        ticket_id = int(message.text)
-    except:
-        await message.answer("❌ Введите число.")
-        return
+    ticket_id = int(cb.data.split(":")[1])
     db = load_db()
-    t = next((x for x in db["tickets"] if x["id"] == ticket_id and x["type"] == "topup" and x["status"] == "pending"), None)
+    t = next((x for x in db["tickets"] if x["id"] == ticket_id), None)
     if not t:
-        await message.answer("❌ Заявка не найдена.")
-        await state.clear()
+        await cb.answer("Заявка не найдена")
         return
     t["status"] = "rejected"
     save_db(db)
@@ -631,15 +590,8 @@ async def reject_request_ticket(message: Message, state: FSMContext):
         await bot.send_message(int(t["user_id"]), "❌ Ваша заявка на пополнение отклонена.")
     except:
         pass
-    await message.answer(f"❌ Заявка #{ticket_id} отклонена.", reply_markup=admin_menu_kb())
-    await state.clear()
-
-
-@router.message(F.text == "⬅️ Назад в админ панель")
-async def back_to_admin(message: Message):
-    if message.from_user.id not in ADMINS:
-        return
-    await message.answer("🛠 <b>Админ панель</b>", reply_markup=admin_menu_kb())
+    await cb.message.edit_text(cb.message.text + "\n\n❌ Отклонено")
+    await cb.answer("Отклонено")
 
 
 @router.message(F.text == "💸 Выдать Negas Coin")
