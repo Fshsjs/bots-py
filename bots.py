@@ -162,7 +162,7 @@ def sections_kb(cfgs):
 def delete_cfg_kb(cfgs):
     kb = []
     for c in cfgs:
-        kb.append([InlineKeyboardButton(text=f"🗑 {c['name']} — {c['price']} NC", callback_data=f"delcfg:{c['id']}")])
+        kb.append([InlineKeyboardButton(text=f"🗑 {c['name']} — {c['price']} NC (ID {c['id']})", callback_data=f"delcfg:{c['id']}")])
     return InlineKeyboardMarkup(inline_keyboard=kb) if kb else InlineKeyboardMarkup(
         inline_keyboard=[[InlineKeyboardButton(text="Пусто", callback_data="empty")]]
     )
@@ -373,17 +373,15 @@ async def buy_cfg(cb: CallbackQuery):
         await cb.message.answer("❌ Кфг не найден.")
         return
 
-    logging.info(f"cfg found: {cfg['name']}, file={cfg['file']}")
-
-    u = get_user(cb.from_user.id, cb.from_user.username)
-    if u["balance"] < cfg["price"]:
-        await cb.message.answer(f"❌ Недостаточно средств. Нужно: {cfg['price']} NC")
-        return
-
     file_path = cfg.get("file")
     if not file_path or not os.path.exists(file_path):
         logging.error(f"file missing: {file_path}")
         await cb.message.answer("⚠️ Файл кфг недоступен. Напишите администратору.")
+        return
+
+    u = get_user(cb.from_user.id, cb.from_user.username)
+    if u["balance"] < cfg["price"]:
+        await cb.message.answer(f"❌ Недостаточно средств. Нужно: {cfg['price']} NC")
         return
 
     db = load_db()
@@ -495,12 +493,12 @@ async def exit_admin(message: Message):
     await message.answer("Вышли из админ панели.", reply_markup=main_menu_kb(message.from_user.id))
 
 
-# ---------- Add CFG ----------
+# ---------- Add CFG (любой файл) ----------
 @router.message(F.text == "📤 Выложить кфг")
 async def admin_add_cfg(message: Message, state: FSMContext):
     if message.from_user.id not in ADMINS:
         return
-    await message.answer("1️⃣ Отправьте файл .cfg", reply_markup=ReplyKeyboardRemove())
+    await message.answer("1️⃣ Отправьте любой файл (кфг, txt, zip и т.д.)", reply_markup=ReplyKeyboardRemove())
     await state.set_state(AdminAdd.waiting_file)
 
 
@@ -509,10 +507,8 @@ async def add_cfg_file(message: Message, state: FSMContext):
     if message.from_user.id not in ADMINS:
         return
     doc = message.document
-    if not doc.file_name.endswith(".cfg"):
-        await message.answer("❌ Нужен файл .cfg.")
-        return
-    file_path = os.path.join(CFG_DIR, f"{doc.file_id}.cfg")
+    safe_name = doc.file_name.replace("/", "_").replace("\\", "_")
+    file_path = os.path.join(CFG_DIR, f"{doc.file_id}_{safe_name}")
     await bot.download(doc, destination=file_path)
     await state.update_data(file=file_path)
     await message.answer("2️⃣ Введите название кфг:")
